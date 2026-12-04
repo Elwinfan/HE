@@ -2124,9 +2124,13 @@
         }
 
         // 激活码格式：WM1.<内容>.<签名>。签名由私钥生成，这里只用公钥验真；页面里没有私钥，编不出有效的码。
+        // 短码格式：WM2.<内容 8 字符>.<签名 14 字符>，共 27 字符。内容 = 4 字节编号 + 2 字节到期天数（0 = 永久，否则为 2026-01-01 起算的天数）。
+        // 短码用 HMAC 截断签名，密钥就放在页面里（防君子级别：懂代码的人能造码，但造码不伤收款）。
         async function verifyCode(code) {
             const parts = String(code).trim().split('.');
-            if (parts.length !== 3 || parts[0] !== 'WM1' || !window.crypto || !crypto.subtle) return false;
+            if (parts.length !== 3 || !window.crypto || !crypto.subtle) return false;
+            if (parts[0] === 'WM2') return verifyShortCode(parts);
+            if (parts[0] !== 'WM1') return false;
             const payload = b64uToBytes(parts[1]);
             const sig = b64uToBytes(parts[2]);
             if (sig.length !== 64) return false;
@@ -2135,6 +2139,25 @@
             let data;
             try { data = JSON.parse(new TextDecoder().decode(payload)); } catch (e) { return false; }
             return !data || !data.exp || data.exp > Date.now() / 1000;
+        }
+
+        // WM2 短码验真：HMAC-SHA256 截断 10 字节，消息绑定 "WM2." + 内容段。
+        // WebCrypto 的 HMAC verify 只认完整签名，所以这里自己算一遍 HMAC 再逐字节比前 10 位。
+        const WM2_KEY_HEX = 'e74d9f6a75b507dcfb8b652ce20c17526e515b7ce1644304e0599fefcbfa62bb';
+        const WM2_EPOCH_DAY = Date.UTC(2026, 0, 1) / 86400000;
+
+        async function verifyShortCode(parts) {
+            if (parts[1].length !== 8 || parts[2].length !== 14) return false;
+            const payload = b64uToBytes(parts[1]);
+            const given = b64uToBytes(parts[2]);
+            if (payload.length !== 6 || given.length !== 10) return false;
+            const keyBytes = new Uint8Array(32);
+            for (let i = 0; i < 32; i++) keyBytes[i] = parseInt(WM2_KEY_HEX.slice(i * 2, i * 2 + 2), 16);
+            const key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+            const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode('WM2.' + parts[1])));
+            for (let i = 0; i < 10; i++) if (given[i] !== mac[i]) return false;
+            const days = (payload[4] << 8) | payload[5];
+            return days === 0 || Date.now() / 86400000 < WM2_EPOCH_DAY + days;
         }
 
         // 既接受激活码本身，也接受带 code= 参数的解锁链接
